@@ -1,0 +1,32 @@
+[package]
+name = "gamesbenched-scanner"
+version = "1.0.0"
+description = "Reads the parts in a PC so a Gamesbenched build can be verified"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[lib]
+name = "gamesbenched_scanner"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tauri = { version = "2.13", features = [] }
+# native-tls uses the TLS and certificates that Windows already has.
+ureq = { version = "3.6", default-features = false, features = ["json", "native-tls-no-default"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+wmi = { version = "0.18", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

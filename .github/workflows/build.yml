@@ -1,0 +1,117 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: Build for a test site instead of gamesbenched.com (https://, no slash at the end)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+        shell: bash
+
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          version=$(cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in src-tauri/Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Use the test site
+        if: inputs.site_url != ''
+        shell: bash
+        env:
+          SITE_URL: ${{ inputs.site_url }}
+        run: |
+          if [[ ! "$SITE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "::error::The test site must look like https://test.example.com"
+            exit 1
+          fi
+          echo "GAMESBENCHED_URL=$SITE_URL" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: Build the interface
+        run: npm run build
+
+      - name: Check formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: Check the code
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build the program
+        run: npm run tauri -- build --ci -- --locked
+
+      - name: Collect the files
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir release
+          cp src-tauri/target/release/gamesbenched-scanner.exe "release/Gamesbenched-Scanner-$VERSION-portable.exe"
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe "release/Gamesbenched-Scanner-$VERSION-setup.exe"
+          cd release
+          sha256sum --text *.exe | tee SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gamesbenched-scanner
+          path: release/
+          if-no-files-found: error
+
+  draft-release:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: gamesbenched-scanner
+          path: release
+
+      - name: Check the files
+        working-directory: release
+        run: sha256sum --check SHA256SUMS.txt
+
+      # Only a draft. Someone has to test it on a real PC and publish it by hand.
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes --title "Gamesbenched Scanner ${GITHUB_REF_NAME#v}"
